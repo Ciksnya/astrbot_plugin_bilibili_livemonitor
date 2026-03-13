@@ -270,24 +270,41 @@ class BilibiliLiveMonitor(Star):
         yield event.plain_result(f"✅ 已成功添加：{anchor_name} ({room_id})")
 
     @filter.command("dellive")
-    async def del_live(self, event: AstrMessageEvent, room_id: str):
+    async def del_live(self, event: AstrMessageEvent, target: str):
         if not event.is_admin():
             yield event.plain_result("权限不足喵！")
             return
-        found = False
-        for i, (rid, name) in enumerate(self.room_ids):
-            if rid == room_id:
-                self.room_ids.pop(i)
-                self.room_status.pop(room_id, None)
-                found = True
+        
+        found_rid = None
+        # 同时匹配 ID 或 主播名
+        for rid, name in self.room_ids:
+            if rid == target or name == target:
+                found_rid = rid
                 break
-        if found:
+        
+        if found_rid:
+            # 从 room_ids 列表中移除
+            self.room_ids = [r for r in self.room_ids if r[0] != found_rid]
+            self.room_status.pop(found_rid, None)
+            
+            # 同步更新并保存配置
             self.config.set("ids", [rid for rid, _ in self.room_ids])
             self.config.set("names", [name for _, name in self.room_ids])
             self.config.save()
-            yield event.plain_result(f"🗑️ 已成功移除直播间 ID: {room_id}")
+            yield event.plain_result(f"🗑️ 已成功移除监控：{target}")
         else:
-            yield event.plain_result(f"❌ 列表中没找到 ID 为 {room_id} 的直播间。")
+            yield event.plain_result(f"❌ 列表中没找到名为或 ID 为 '{target}' 的监控。")
+            
+    @filter.command("livelist")
+    async def livelist_command(self, event: AstrMessageEvent):
+        if not self.room_ids:
+            yield event.plain_result("目前监控列表空空如也喵~")
+            return
+        
+        res = "📋 当前 B 站监控名单：\n"
+        for rid, name in self.room_ids:
+            res += f"· {name} ({rid})\n"
+        yield event.plain_result(res.strip())
 
     async def init_and_monitor(self):
         await self.create_session()
