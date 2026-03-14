@@ -98,13 +98,17 @@ class BilibiliLiveMonitor(Star):
         info = await self.get_live_info(room_id)
         yield event.plain_result(info)
 
-    # --- B站 API 逻辑（保持原有稳定性） ---
+    # --- B站 API 逻辑（已优化防风控拦截与报错恢复） ---
     async def create_session(self):
         if self.session and not self.session.closed:
             await self.session.close()
+        # 优化点 1：伪装成真实的桌面端浏览器请求，避免直接被 B站 WAF 墙掉
         self.session = aiohttp.ClientSession(headers={
-            "User-Agent": "Mozilla/5.0",
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
             "Referer": "https://live.bilibili.com/",
+            "Origin": "https://live.bilibili.com",
+            "Accept": "application/json, text/plain, */*",
+            "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
             "Accept-Encoding": "gzip, deflate"
         })
 
@@ -114,6 +118,16 @@ class BilibiliLiveMonitor(Star):
                 await self.create_session()
             url = f"https://api.live.bilibili.com/room/v1/Room/room_init?id={room_id}"
             async with self.session.get(url, timeout=10) as resp:
+                # 优化点 2：增加 HTTP 状态码和 Content-Type 检查，防止强制解析 HTML 报错
+                if resp.status != 200:
+                    logger.debug(f"[B站监控] 获取直播间 {room_id} 基础信息遭遇非200状态码: {resp.status}")
+                    return None
+                
+                content_type = resp.headers.get('Content-Type', '')
+                if 'application/json' not in content_type:
+                    logger.debug(f"[B站监控] 获取直播间 {room_id} 基础信息返回非JSON格式，可能触发风控拦截。")
+                    return None
+
                 data = await resp.json()
                 if data.get('code') == 0:
                     return data['data']
@@ -127,6 +141,16 @@ class BilibiliLiveMonitor(Star):
                 await self.create_session()
             url = f"https://api.live.bilibili.com/room/v1/Room/get_info?room_id={room_id}"
             async with self.session.get(url, timeout=10) as resp:
+                # 优化点 3：同样对详细信息接口进行安全检查
+                if resp.status != 200:
+                    logger.debug(f"[B站监控] 获取直播间 {room_id} 详细信息遭遇非200状态码: {resp.status}")
+                    return None
+                
+                content_type = resp.headers.get('Content-Type', '')
+                if 'application/json' not in content_type:
+                    logger.debug(f"[B站监控] 获取直播间 {room_id} 详细信息返回非JSON格式，可能触发风控拦截。")
+                    return None
+
                 data = await resp.json()
                 if data.get('code') == 0:
                     return data['data']
@@ -183,7 +207,7 @@ class BilibiliLiveMonitor(Star):
         for rid, name in rooms_to_check:
             status_data = await self.check_live_status(rid)
             if not status_data:
-                res += f"· {name}: 获取失败\n"
+                res += f"· {name}: 获取失败或请求被拦截\n"
                 continue
             
             state = "🔴 休息中"
